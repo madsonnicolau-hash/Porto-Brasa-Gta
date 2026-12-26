@@ -1,1 +1,158 @@
+name: Gerar APK
+on:
+  push:
+  workflow_dispatch:
 
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Montar o projeto
+        run: |
+          set -e
+          mkdir -p scripts android-extra
+          cat > package.json <<'FIM'
+          { "name": "porto-brasa", "version": "1.0.0", "private": true,
+            "dependencies": { "@capacitor/android": "^7.0.0", "@capacitor/core": "^7.0.0", "three": "0.128.0", "@fontsource/bungee": "^5.0.0" },
+            "devDependencies": { "@capacitor/cli": "^7.0.0" } }
+          FIM
+          cat > capacitor.config.json <<'FIM'
+          { "appId": "com.portobrasa.jogo", "appName": "Porto Brasa", "webDir": "www", "backgroundColor": "#172033" }
+          FIM
+          cat > scripts/prepare.js <<'FIM'
+          // Coloca o jogo, o three.js e a fonte dentro do app, para funcionar sem internet
+          const fs = require('fs');
+          const jogos = fs.readdirSync('.').filter(f => f.toLowerCase().endsWith('.html'));
+          if (jogos.length !== 1) throw new Error('Deixe só um arquivo .html no repositório. Encontrei: ' + jogos.join(', '));
+          let html = fs.readFileSync(jogos[0], 'utf8');
+          function troca(de, para) {
+            if (!de.test(html)) throw new Error('Trecho não encontrado no jogo: ' + de);
+            html = html.replace(de, () => para);
+          }
+          troca(/https:\/\/cdnjs\.cloudflare\.com\/ajax\/libs\/three\.js\/r128\/three\.min\.js/, 'vendor/three.min.js');
+          troca(/<link[^>]*fonts\.googleapis\.com[^>]*>/,
+            "<style>@font-face{font-family:'Bungee';src:url(vendor/bungee.woff2) format('woff2')}</style>");
+          fs.mkdirSync('www/vendor', { recursive: true });
+          fs.writeFileSync('www/index.html', html);
+          fs.copyFileSync('node_modules/three/build/three.min.js', 'www/vendor/three.min.js');
+          fs.copyFileSync('node_modules/@fontsource/bungee/files/bungee-latin-400-normal.woff2', 'www/vendor/bungee.woff2');
+          FIM
+          cat > scripts/patch-android.js <<'FIM'
+          // Deixa o app sempre deitado (paisagem) e em tela cheia
+          const fs = require('fs');
+          const manifest = 'android/app/src/main/AndroidManifest.xml';
+          const xml = fs.readFileSync(manifest, 'utf8');
+          if (!xml.includes('<activity')) throw new Error('Activity não encontrada no AndroidManifest');
+          fs.writeFileSync(manifest, xml.replace('<activity', '<activity\n            android:screenOrientation="sensorLandscape"'));
+          fs.copyFileSync('android-extra/MainActivity.java',
+            'android/app/src/main/java/com/portobrasa/jogo/MainActivity.java');
+          // Ícone do jogo (usa o icon.png enviado ao repositório)
+          if (fs.existsSync('icon.png')) {
+            const res = 'android/app/src/main/res';
+            for (const d of ['drawable-nodpi', 'mipmap-xxxhdpi', 'mipmap-anydpi-v26']) fs.mkdirSync(`${res}/${d}`, { recursive: true });
+            fs.copyFileSync('icon.png', `${res}/drawable-nodpi/game_icon_bg.png`);
+            fs.copyFileSync('icon.png', `${res}/mipmap-xxxhdpi/game_icon.png`);
+            fs.writeFileSync(`${res}/mipmap-anydpi-v26/game_icon.xml`,
+              '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">' +
+              '<background android:drawable="@drawable/game_icon_bg"/>' +
+              '<foreground android:drawable="@android:color/transparent"/></adaptive-icon>');
+            let m = fs.readFileSync(manifest, 'utf8');
+            for (const [a, n] of [['icon', 'ic_launcher'], ['roundIcon', 'ic_launcher_round']]) {
+              const de = `android:${a}="@mipmap/${n}"`;
+              if (!m.includes(de)) throw new Error('Ícone não encontrado no AndroidManifest: ' + de);
+              m = m.replace(de, `android:${a}="@mipmap/game_icon"`);
+            }
+            fs.writeFileSync(manifest, m);
+          }
+          FIM
+          cat > android-extra/MainActivity.java <<'FIM'
+          package com.portobrasa.jogo;
+
+          import androidx.core.view.WindowCompat;
+          import androidx.core.view.WindowInsetsCompat;
+          import androidx.core.view.WindowInsetsControllerCompat;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+              @Override
+              public void onWindowFocusChanged(boolean hasFocus) {
+                  super.onWindowFocusChanged(hasFocus);
+                  if (!hasFocus) return;
+                  WindowInsetsControllerCompat c =
+                      WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+                  c.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                  c.hide(WindowInsetsCompat.Type.systemBars());
+              }
+          }
+          FIM
+          base64 -d > android-extra/debug.keystore <<'FIM'
+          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
+          FIM
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: npm install
+      - run: node scripts/prepare.js
+      - run: npx cap add android
+      - run: node scripts/patch-android.js
+      - run: npx cap sync android
+      - name: Usar sempre a mesma assinatura (para atualizar sem perder o save)
+        run: |
+          mkdir -p "$HOME/.android"
+          cp android-extra/debug.keystore "$HOME/.android/debug.keystore"
+      - run: cd android && chmod +x gradlew && ./gradlew assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PortoBrasa-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
